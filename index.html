@@ -17,7 +17,7 @@
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
     .card { background: var(--card); border-radius: 14px; padding: 18px; box-shadow: 0 6px 18px rgba(0,0,0,.25); }
     .label { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: .05em; }
-    .val { font-size: 2.1rem; font-weight: 700; margin: 6px 0; color: var(--accent); }
+    .val { font-size: 2.05rem; font-weight: 700; margin: 6px 0; color: var(--accent); }
     .sub { color: var(--muted); font-size: 0.9rem; line-height: 1.45; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; background: rgba(56,189,248,.15); color: var(--accent); margin-left: 6px; }
     .clean { background: rgba(52,211,153,.18); color: var(--clean); }
@@ -43,7 +43,7 @@
         <div class="sub" id="outSub">Feels like: --.- &deg;C</div>
       </div>
       <div class="card">
-        <div class="label">Wind Speed &amp; Direction</div>
+        <div class="label">Swansea Bay Wind</div>
         <div class="val" id="windSpeed">-- mph</div>
         <div class="sub" id="windDir">Direction: -- &bull; Gusts: -- mph</div>
       </div>
@@ -58,8 +58,8 @@
           <span class="badge" id="llangQuality">--</span>
           <span class="badge" id="llangWindType">--</span>
         </div>
-        <div class="val" id="llangWave">-.- ft</div>
-        <div class="sub" id="llangDetail">Period: --s &bull; Swell: --</div>
+        <div class="val" id="llangWave">- to - ft</div>
+        <div class="sub" id="llangDetail">Swell: -- &bull; Wind: --</div>
       </div>
       <div class="card">
         <div class="label">
@@ -67,8 +67,8 @@
           <span class="badge" id="caswellQuality">--</span>
           <span class="badge" id="caswellWindType">--</span>
         </div>
-        <div class="val" id="caswellWave">-.- ft</div>
-        <div class="sub" id="caswellDetail">Period: --s &bull; Swell: --</div>
+        <div class="val" id="caswellWave">- to - ft</div>
+        <div class="sub" id="caswellDetail">Swell: -- &bull; Wind: --</div>
       </div>
     </div>
   </div>
@@ -79,8 +79,22 @@
       if (deg == null || isNaN(deg)) return '--';
       return DIRS[Math.round(((deg % 360) + 360) % 360 / 22.5) % 16];
     }
-    function metersToFeet(m) {
-      return (m * 3.28084).toFixed(1);
+    function metersToFeetNum(m) {
+      return m * 3.28084;
+    }
+    // Convert offshore significant wave height (Hs) + period into Surfline-style breaking face range
+    function estimateFaceRange(hsMeters, periodSec, spot) {
+      const hsFt = metersToFeetNum(hsMeters);
+      const p = periodSec || 9;
+      // Longer period shoals higher; exposed Llangennith focuses slightly more energy than sheltered Caswell
+      let shoalFactor = 1.15 + Math.max(0, Math.min(0.45, (p - 7) * 0.065));
+      if (spot === 'llang') shoalFactor *= 1.08;
+      else shoalFactor *= 0.92;
+
+      const midFace = hsFt * shoalFactor;
+      const low = Math.max(1, Math.round(midFace * 0.82));
+      const high = Math.max(low + 1, Math.round(midFace * 1.18));
+      return `${low}–${high} ft`;
     }
     function getWindRelation(windDeg, spot) {
       if (windDeg == null || isNaN(windDeg)) return '--';
@@ -136,26 +150,29 @@
       for (let i = nowIdx + 1; i < heights.length - 1; i++) {
         const prev = heights[i - 1], cur = heights[i], nxt = heights[i + 1];
         if (cur >= prev && cur >= nxt) {
-          turnLabel = `Next High: ${formatHm(times[i])} (${metersToFeet(cur)} ft MSL)`;
+          turnLabel = `Next High: ${formatHm(times[i])} (${metersToFeetNum(cur).toFixed(1)} ft MSL)`;
           break;
         }
         if (cur <= prev && cur <= nxt) {
-          turnLabel = `Next Low: ${formatHm(times[i])} (${metersToFeet(cur)} ft MSL)`;
+          turnLabel = `Next Low: ${formatHm(times[i])} (${metersToFeetNum(cur).toFixed(1)} ft MSL)`;
           break;
         }
       }
       document.getElementById('tideNext').textContent = turnLabel;
     }
-    function renderSpot(prefix, spotKey, cur, wSpd, wDir) {
-      if (!cur || cur.wave_height == null) return;
-      const waveH = cur.wave_height;
-      const windWaveH = cur.wind_wave_height ?? 0;
-      const period = cur.swell_wave_period ?? cur.wave_period;
-      const dir = cur.swell_wave_direction ?? cur.wave_direction;
+    function renderSpot(prefix, spotKey, marineCur, windCur) {
+      if (!marineCur || marineCur.wave_height == null) return;
+      const waveH = marineCur.wave_height;
+      const windWaveH = marineCur.wind_wave_height ?? 0;
+      const period = marineCur.swell_wave_period ?? marineCur.wave_period;
+      const dir = marineCur.swell_wave_direction ?? marineCur.wave_direction;
+      const wSpd = windCur?.wind_speed_10m ?? 0;
+      const wGust = windCur?.wind_gusts_10m ?? wSpd;
+      const wDir = windCur?.wind_direction_10m ?? 0;
 
-      document.getElementById(prefix + 'Wave').textContent = `${metersToFeet(waveH)} ft`;
+      document.getElementById(prefix + 'Wave').textContent = estimateFaceRange(waveH, period, spotKey);
       document.getElementById(prefix + 'Detail').textContent =
-        `Period: ${period ? period.toFixed(0) : '--'}s • Swell: ${degToCompass(dir)} • Wind: ${wSpd.toFixed(0)} mph ${degToCompass(wDir)}`;
+        `Swell: ${metersToFeetNum(waveH).toFixed(1)} ft @ ${period ? period.toFixed(0) : '--'}s ${degToCompass(dir)} • Wind: ${wSpd.toFixed(0)}–${wGust.toFixed(0)} mph ${degToCompass(wDir)}`;
       document.getElementById(prefix + 'WindType').textContent = getWindRelation(wDir, spotKey);
 
       const q = classifyWaveQuality(spotKey, waveH, windWaveH, period, wSpd, wDir);
@@ -166,25 +183,31 @@
     async function refreshAll() {
       document.getElementById('status').textContent = 'Updating...';
       try {
-        const wUrl = 'https://api.open-meteo.com/v1/forecast?latitude=51.62&longitude=-3.94&current=temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=mph&timezone=Europe%2FLondon';
+        // 0: Swansea (51.62, -3.94), 1: Llangennith beach (51.59, -4.29), 2: Caswell beach (51.57, -4.03)
+        // Uses UK Met Office 2km model (ukmo_seamless) for accurate coastal winds
+        const wUrl = 'https://api.open-meteo.com/v1/forecast?latitude=51.62,51.59,51.57&longitude=-3.94,-4.29,-4.03&current=temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=mph&models=ukmo_seamless&timezone=Europe%2FLondon';
         const wRes = await fetch(wUrl);
         const wJson = await wRes.json();
-        const c = wJson.current;
-        document.getElementById('outTemp').innerHTML = `${c.temperature_2m.toFixed(1)} &deg;C`;
-        document.getElementById('outSub').innerHTML = `Feels like: ${c.apparent_temperature.toFixed(1)} &deg;C`;
-        document.getElementById('windSpeed').textContent = `${c.wind_speed_10m.toFixed(0)} mph`;
-        document.getElementById('windDir').innerHTML =
-          `Dir: ${degToCompass(c.wind_direction_10m)} (${Math.round(c.wind_direction_10m)}&deg;) &bull; Gusts: ${c.wind_gusts_10m.toFixed(0)} mph`;
+        const wSpots = Array.isArray(wJson) ? wJson : [wJson];
+        const swan = wSpots[0]?.current;
 
-        // 0: Llangennith (51.60, -4.36), 1: Caswell Bay (51.56, -4.03), 2: Swansea Bay Tide (51.60, -3.94)
+        if (swan) {
+          document.getElementById('outTemp').innerHTML = `${swan.temperature_2m.toFixed(1)} &deg;C`;
+          document.getElementById('outSub').innerHTML = `Feels like: ${swan.apparent_temperature.toFixed(1)} &deg;C`;
+          document.getElementById('windSpeed').textContent = `${swan.wind_speed_10m.toFixed(0)} mph`;
+          document.getElementById('windDir').innerHTML =
+            `Dir: ${degToCompass(swan.wind_direction_10m)} (${Math.round(swan.wind_direction_10m)}&deg;) &bull; Gusts: ${swan.wind_gusts_10m.toFixed(0)} mph`;
+        }
+
+        // 0: Llangennith offshore (51.60, -4.36), 1: Caswell approach (51.56, -4.03), 2: Swansea Tide (51.60, -3.94)
         const mUrl = 'https://marine-api.open-meteo.com/v1/marine?latitude=51.60,51.56,51.60&longitude=-4.36,-4.03,-3.94&current=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,wind_wave_height&hourly=sea_level_height_msl&timezone=Europe%2FLondon';
         const mRes = await fetch(mUrl);
         const mJson = await mRes.json();
-        const spots = Array.isArray(mJson) ? mJson : [mJson];
+        const mSpots = Array.isArray(mJson) ? mJson : [mJson];
 
-        renderSpot('llang', 'llang', spots[0]?.current, c.wind_speed_10m, c.wind_direction_10m);
-        renderSpot('caswell', 'caswell', spots[1]?.current, c.wind_speed_10m, c.wind_direction_10m);
-        updateTideCard(spots[2]?.hourly);
+        renderSpot('llang', 'llang', mSpots[0]?.current, wSpots[1]?.current || swan);
+        renderSpot('caswell', 'caswell', mSpots[1]?.current, wSpots[2]?.current || swan);
+        updateTideCard(mSpots[2]?.hourly);
 
         document.getElementById('status').textContent = 'Updated ' + new Date().toLocaleTimeString();
       } catch (e) {
