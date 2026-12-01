@@ -9,21 +9,22 @@
   <style>
     :root { --bg:#0f172a; --card:#1e293b; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; --clean:#34d399; --fair:#fbbf24; --choppy:#f87171; }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; padding: 18px; background: var(--bg); color: var(--text); }
+    body { margin: 0; padding: 10px; background: var(--bg); color: var(--text); }
     .wrap { max-width: 900px; margin: 0 auto; }
-    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 16px; }
-    h1 { margin: 0; font-size: 1.35rem; }
-    .status { color: var(--muted); font-size: 0.88rem; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
-    .card { background: var(--card); border-radius: 14px; padding: 18px; box-shadow: 0 6px 18px rgba(0,0,0,.25); }
-    .label { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: .05em; }
-    .val { font-size: 2.05rem; font-weight: 700; margin: 6px 0; color: var(--accent); }
-    .sub { color: var(--muted); font-size: 0.9rem; line-height: 1.45; }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; background: rgba(56,189,248,.15); color: var(--accent); margin-left: 6px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 10px; }
+    h1 { margin: 0; font-size: 1.15rem; }
+    .status { color: var(--muted); font-size: 0.78rem; }
+    .status.warn { color: var(--fair); font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+    .card { background: var(--card); border-radius: 11px; padding: 11px 13px; box-shadow: 0 4px 12px rgba(0,0,0,.22); }
+    .label { color: var(--muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: .04em; }
+    .val { font-size: 1.55rem; font-weight: 700; margin: 3px 0; color: var(--accent); line-height: 1.15; }
+    .sub { color: var(--muted); font-size: 0.8rem; line-height: 1.3; }
+    .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 0.7rem; font-weight: 600; background: rgba(56,189,248,.15); color: var(--accent); margin-left: 4px; }
     .clean { background: rgba(52,211,153,.18); color: var(--clean); }
     .fair { background: rgba(251,191,36,.18); color: var(--fair); }
     .choppy { background: rgba(248,113,113,.18); color: var(--choppy); }
-    button { background: rgba(56,189,248,.15); color: var(--accent); border: 1px solid rgba(56,189,248,.3); border-radius: 8px; padding: 6px 12px; font-size: 0.85rem; cursor: pointer; }
+    button { background: rgba(56,189,248,.15); color: var(--accent); border: 1px solid rgba(56,189,248,.3); border-radius: 7px; padding: 4px 9px; font-size: 0.76rem; cursor: pointer; }
   </style>
 </head>
 <body>
@@ -32,7 +33,7 @@
       <h1>Gower Surf &amp; Swansea Tide</h1>
       <div>
         <span class="status" id="status">Loading...</span>
-        <button onclick="refreshAll()" style="margin-left:8px;">Refresh</button>
+        <button onclick="forceRefresh()" style="margin-left:6px;">Refresh</button>
       </div>
     </header>
 
@@ -43,7 +44,7 @@
         <div class="sub" id="outSub">Feels like: --.- &deg;C</div>
       </div>
       <div class="card">
-        <div class="label">Swansea Bay Wind</div>
+        <div class="label">Wind Speed &amp; Direction</div>
         <div class="val" id="windSpeed">-- mph</div>
         <div class="sub" id="windDir">Direction: -- &bull; Gusts: -- mph</div>
       </div>
@@ -80,6 +81,14 @@
 
   <script>
     const DIRS = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
+    let lastSuccess = null;
+    let pollTimer = null;
+
+    function setStatus(text, isWarn) {
+      const el = document.getElementById('status');
+      el.textContent = text;
+      el.className = isWarn ? 'status warn' : 'status';
+    }
     function degToCompass(deg) {
       if (deg == null || isNaN(deg)) return '--';
       return DIRS[Math.round(((deg % 360) + 360) % 360 / 22.5) % 16];
@@ -93,7 +102,6 @@
       let shoalFactor = 1.15 + Math.max(0, Math.min(0.45, (p - 7) * 0.065));
       if (spot === 'llang') shoalFactor *= 1.08;
       else shoalFactor *= 0.92;
-
       const midFace = hsFt * shoalFactor;
       const low = Math.max(1, Math.round(midFace * 0.82));
       const high = Math.max(low + 1, Math.round(midFace * 1.18));
@@ -132,32 +140,23 @@
       if (!daily || !daily.sunrise || !daily.sunset) return;
       const rise = new Date(daily.sunrise[0]);
       const set = new Date(daily.sunset[0]);
-      // Civil twilight end (last light) at ~51.6N is ~38 mins after sunset
       const lastLight = new Date(set.getTime() + 38 * 60000);
-      document.getElementById('lastLight').textContent = `Last light ${formatHm(lastLight)}`;
+      document.getElementById('lastLight').textContent = formatHm(lastLight);
       document.getElementById('sunTimes').textContent =
-        `Sunrise: ${formatHm(rise)} • Sunset: ${formatHm(set)}`;
+        `Rise: ${formatHm(rise)} • Set: ${formatHm(set)} (last light)`;
     }
     function updateTideCard(hourly) {
       if (!hourly || !hourly.time || !hourly.sea_level_height_msl) return;
       const times = hourly.time;
       const heights = hourly.sea_level_height_msl;
       const nowMs = Date.now();
-
-      let nowIdx = 0;
-      let bestDiff = Infinity;
+      let nowIdx = 0, bestDiff = Infinity;
       for (let i = 0; i < times.length; i++) {
         const diff = Math.abs(new Date(times[i]).getTime() - nowMs);
-        if (diff < bestDiff) {
-          bestDiff = diff;
-          nowIdx = i;
-        }
+        if (diff < bestDiff) { bestDiff = diff; nowIdx = i; }
       }
-
       const nextIdx = Math.min(nowIdx + 1, heights.length - 1);
-      const rising = heights[nextIdx] >= heights[nowIdx];
-      document.getElementById('tideState').textContent = rising ? 'Rising' : 'Falling';
-
+      document.getElementById('tideState').textContent = heights[nextIdx] >= heights[nowIdx] ? 'Rising' : 'Falling';
       let turnLabel = 'Next turn: --:--';
       for (let i = nowIdx + 1; i < heights.length - 1; i++) {
         const prev = heights[i - 1], cur = heights[i], nxt = heights[i + 1];
@@ -192,13 +191,30 @@
       qEl.textContent = q.label;
       qEl.className = 'badge ' + q.cls;
     }
+    function fetchWithTimeout(url, ms) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), ms);
+      return fetch(url, { signal: controller.signal, cache: 'no-store' })
+        .finally(() => clearTimeout(timer));
+    }
+    function scheduleNext(delayMs) {
+      if (pollTimer) clearTimeout(pollTimer);
+      pollTimer = setTimeout(refreshAll, delayMs);
+    }
     async function refreshAll() {
-      document.getElementById('status').textContent = 'Updating...';
       try {
         const wUrl = 'https://api.open-meteo.com/v1/forecast?latitude=51.62,51.59,51.57&longitude=-3.94,-4.29,-4.03&current=temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,wind_direction_10m&daily=sunrise,sunset&wind_speed_unit=mph&models=ukmo_seamless&timezone=Europe%2FLondon';
-        const wRes = await fetch(wUrl);
-        const wJson = await wRes.json();
+        const mUrl = 'https://marine-api.open-meteo.com/v1/marine?latitude=51.60,51.56,51.60&longitude=-4.36,-4.03,-3.94&current=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,wind_wave_height&hourly=sea_level_height_msl&timezone=Europe%2FLondon';
+
+        const [wRes, mRes] = await Promise.all([
+          fetchWithTimeout(wUrl, 5000),
+          fetchWithTimeout(mUrl, 5000)
+        ]);
+        if (!wRes.ok || !mRes.ok) throw new Error('API response not OK');
+
+        const [wJson, mJson] = await Promise.all([wRes.json(), mRes.json()]);
         const wSpots = Array.isArray(wJson) ? wJson : [wJson];
+        const mSpots = Array.isArray(mJson) ? mJson : [mJson];
         const swan = wSpots[0]?.current;
 
         if (swan) {
@@ -210,22 +226,28 @@
         }
         updateDaylightCard(wSpots[0]?.daily);
 
-        const mUrl = 'https://marine-api.open-meteo.com/v1/marine?latitude=51.60,51.56,51.60&longitude=-4.36,-4.03,-3.94&current=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,wind_wave_height&hourly=sea_level_height_msl&timezone=Europe%2FLondon';
-        const mRes = await fetch(mUrl);
-        const mJson = await mRes.json();
-        const mSpots = Array.isArray(mJson) ? mJson : [mJson];
-
         renderSpot('llang', 'llang', mSpots[0]?.current, wSpots[1]?.current || swan);
         renderSpot('caswell', 'caswell', mSpots[1]?.current, wSpots[2]?.current || swan);
         updateTideCard(mSpots[2]?.hourly);
 
-        document.getElementById('status').textContent = 'Updated ' + new Date().toLocaleTimeString();
+        lastSuccess = new Date();
+        setStatus('Updated ' + lastSuccess.toLocaleTimeString(), false);
+        scheduleNext(600000);
       } catch (e) {
-        document.getElementById('status').textContent = 'Offline or API unavailable';
+        const ago = lastSuccess ? ` (last OK ${lastSuccess.toLocaleTimeString()})` : '';
+        setStatus('Connection issue — retrying...' + ago, true);
+        scheduleNext(6000);
       }
     }
-    refreshAll();
-    setInterval(refreshAll, 600000);
+    function forceRefresh() {
+      setStatus('Refreshing...', false);
+      refreshAll();
+    }
+    window.addEventListener('online', () => {
+      setStatus('Back online — updating...', false);
+      refreshAll();
+    });
+    forceRefresh();
   </script>
 </body>
 </html>
