@@ -16,9 +16,12 @@
     .status { color: var(--muted); font-size: 0.78rem; }
     .status.warn { color: var(--fair); font-weight: 600; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px; }
-    .card { background: var(--card); border-radius: 11px; padding: 11px 13px; box-shadow: 0 4px 12px rgba(0,0,0,.22); border: 1px solid transparent; transition: border-color .15s; }
+    .card { background: var(--card); border-radius: 11px; padding: 11px 13px; box-shadow: 0 4px 12px rgba(0,0,0,.22); border: 2px solid transparent; transition: border-color .2s, box-shadow .2s; }
     .card.clickable { cursor: pointer; }
     .card.clickable:hover { border-color: rgba(56,189,248,.45); }
+    .card.go-time { border-color: var(--clean); box-shadow: 0 0 14px rgba(52,211,153,.22); }
+    .card.go-time:hover { border-color: var(--clean); }
+    .card.full-width { grid-column: 1 / -1; }
     .label { color: var(--muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: .04em; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
     .val { font-size: 1.5rem; font-weight: 700; margin: 4px 0; color: var(--accent); line-height: 1.15; }
     .sub { color: var(--muted); font-size: 0.8rem; line-height: 1.35; }
@@ -33,6 +36,10 @@
     .fc-ideal { color: var(--clean); font-weight: 600; }
     .fc-muted { color: var(--muted); }
     .hint { font-size: 0.68rem; color: var(--muted); margin-top: 5px; opacity: 0.8; }
+    .planner-list { margin-top: 6px; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 6px; }
+    .win-item { background: rgba(15,23,42,.55); border-left: 3px solid var(--clean); border-radius: 6px; padding: 6px 9px; font-size: 0.78rem; }
+    .win-head { font-weight: 600; color: var(--text); display: flex; justify-content: space-between; margin-bottom: 2px; }
+    .win-meta { color: var(--muted); font-size: 0.73rem; }
     button { background: rgba(56,189,248,.15); color: var(--accent); border: 1px solid rgba(56,189,248,.3); border-radius: 7px; padding: 4px 9px; font-size: 0.76rem; cursor: pointer; }
   </style>
 </head>
@@ -71,7 +78,7 @@
         <div class="sub" id="sunTimes">Sunrise: --:-- &bull; Sunset: --:--</div>
       </div>
 
-      <div class="card clickable" onclick="toggleForecast('llang')">
+      <div class="card clickable" id="llangCard" onclick="toggleForecast('llang')">
         <div class="label">
           <span>Llangennith Surf</span>
           <span class="badge" id="llangSizeFit">--</span>
@@ -85,7 +92,7 @@
         <div class="forecast-strip" id="llangForecast"></div>
       </div>
 
-      <div class="card clickable" onclick="toggleForecast('caswell')">
+      <div class="card clickable" id="caswellCard" onclick="toggleForecast('caswell')">
         <div class="label">
           <span>Caswell Bay Surf</span>
           <span class="badge" id="caswellSizeFit">--</span>
@@ -98,12 +105,21 @@
         <div class="hint" id="caswellHint">Tap for 12-hour forecast</div>
         <div class="forecast-strip" id="caswellForecast"></div>
       </div>
+
+      <div class="card full-width">
+        <div class="label">
+          <span>3-Day Daylight Session Planner</span>
+          <span class="badge clean">&le;3.8 ft Clean &bull; Preferred Tides &bull; Sunrise–Last Light</span>
+        </div>
+        <div class="planner-list" id="sessionPlanner">
+          <div class="sub">Scanning next 72 hours...</div>
+        </div>
+      </div>
     </div>
   </div>
 
   <script>
     const DIRS = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
-    // Swansea Mean Sea Level to Chart Datum offset (meters)
     const SWANSEA_MSL_TO_CD = 5.05;
     let lastSuccess = null;
     let pollTimer = null;
@@ -133,12 +149,10 @@
       if (spot === 'llang') return 1.08;
       if (swellDeg == null || isNaN(swellDeg)) return 0.55;
 
-      // Caswell faces ~180° (South). Calculate angular difference from due South.
       const d = ((swellDeg % 360) + 360) % 360;
       let diff = Math.abs(d - 180);
       if (diff > 180) diff = 360 - diff;
 
-      // Direct S/SSW swell (diff <= 30°) keeps most energy; W/NW wrap (diff >= 100°) loses most energy
       let exposure;
       if (diff <= 30) {
         exposure = 0.90;
@@ -148,7 +162,6 @@
         exposure = 0.90 - ((diff - 30) / 70) * 0.65;
       }
 
-      // Longer-period groundswells (>11s) wrap around headlands better than short wind swells
       if (diff > 45 && periodSec > 11) {
         exposure += Math.min(0.12, (periodSec - 11) * 0.025);
       }
@@ -168,11 +181,19 @@
       const high = Math.max(low + 1, Math.round(midFace * 1.18));
       return `${low}–${high} ft`;
     }
-    function getSizePreference(midFace) {
-      if (midFace < 1.0) return { label: 'Too Small', cls: '' };
-      if (midFace <= 3.2) return { label: 'Ideal Size (≤3ft)', cls: 'clean' };
-      if (midFace <= 4.0) return { label: 'Slightly Big', cls: 'fair' };
-      return { label: 'Too Big (>3ft)', cls: 'choppy' };
+    function getSizePreference(midFace, periodSec, windMph, windDeg, spot) {
+      if (midFace < 1.0) return { label: 'Too Small', cls: '', ok: false };
+      if (midFace <= 3.1) return { label: 'Ideal Size (≤3ft)', cls: 'clean', ok: true };
+
+      const rel = getWindRelation(windDeg, spot);
+      const isLowWind = windMph <= 10 || (rel === 'Offshore' && windMph <= 13);
+      const isLongPeriod = (periodSec || 0) >= 11;
+
+      if (midFace <= 3.8 && isLowWind && isLongPeriod) {
+        return { label: 'Manageable (~3.5ft Clean)', cls: 'clean', ok: true };
+      }
+      if (midFace <= 4.2) return { label: 'Slightly Big', cls: 'fair', ok: false };
+      return { label: 'Too Big (>3.5ft)', cls: 'choppy', ok: false };
     }
     function getWindRelation(windDeg, spot) {
       if (windDeg == null || isNaN(windDeg)) return '--';
@@ -188,37 +209,39 @@
       }
     }
     function getTideSuitability(cdMeters, spot) {
-      if (cdMeters == null || isNaN(cdMeters)) return { label: '--', cls: '' };
+      if (cdMeters == null || isNaN(cdMeters)) return { label: '--', cls: '', ok: false };
       if (spot === 'llang') {
-        // User prefers Mid to High at Llangennith
-        if (cdMeters >= 4.5 && cdMeters <= 8.8) return { label: 'Prime Mid–High', cls: 'clean' };
-        if (cdMeters > 8.8) return { label: 'Extreme High', cls: 'fair' };
-        return { label: 'Low Tide', cls: 'fair' };
+        if (cdMeters >= 4.5 && cdMeters <= 8.8) return { label: 'Prime Mid–High', cls: 'clean', ok: true };
+        if (cdMeters > 8.8) return { label: 'Extreme High', cls: 'fair', ok: false };
+        return { label: 'Low Tide', cls: 'fair', ok: false };
       } else {
-        // User prefers Mid to Low at Caswell
-        if (cdMeters >= 1.2 && cdMeters <= 5.5) return { label: 'Prime Low–Mid', cls: 'clean' };
-        if (cdMeters > 5.5) return { label: 'Too High', cls: 'choppy' };
-        return { label: 'Dead Low', cls: 'fair' };
+        if (cdMeters >= 1.2 && cdMeters <= 5.5) return { label: 'Prime Low–Mid', cls: 'clean', ok: true };
+        if (cdMeters > 5.5) return { label: 'Too High', cls: 'choppy', ok: false };
+        return { label: 'Dead Low', cls: 'fair', ok: false };
       }
     }
     function classifyWaveQuality(spot, waveH, windWaveH, period, windMph, windDeg, swellDeg) {
       const exposure = getSpotExposure(swellDeg, period || 9, spot);
       const effectiveWaveH = (waveH || 0) * (spot === 'llang' ? 1.0 : exposure);
-      if (!effectiveWaveH || effectiveWaveH < 0.25) return { label: 'Flat', cls: '' };
+      if (!effectiveWaveH || effectiveWaveH < 0.25) return { label: 'Flat', cls: '', ok: false };
 
       const rel = getWindRelation(windDeg, spot);
       const chopRatio = (windWaveH || 0) / Math.max(waveH, 0.1);
-      if (rel === 'Onshore' && windMph >= 18) return { label: 'Blown Out', cls: 'choppy' };
+      if (rel === 'Onshore' && windMph >= 18) return { label: 'Blown Out', cls: 'choppy', ok: false };
       if ((rel === 'Onshore' && windMph >= 11) || chopRatio > 0.55 || (period && period < 8)) {
-        return { label: 'Choppy', cls: 'choppy' };
+        return { label: 'Choppy', cls: 'choppy', ok: false };
       }
       if ((rel === 'Offshore' || windMph <= 8) && (period >= 10) && chopRatio <= 0.35) {
-        return { label: 'Clean', cls: 'clean' };
+        return { label: 'Clean', cls: 'clean', ok: true };
       }
-      return { label: 'Fair', cls: 'fair' };
+      return { label: 'Fair', cls: 'fair', ok: true };
     }
     function formatHm(dateObj) {
       return dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+    function formatDayTime(dateObj) {
+      const day = dateObj.toLocaleDateString([], { weekday: 'short' });
+      return `${day} ${formatHm(dateObj)}`;
     }
     function updateDaylightCard(daily) {
       if (!daily || !daily.sunrise || !daily.sunset) return;
@@ -228,6 +251,25 @@
       document.getElementById('lastLight').textContent = formatHm(lastLight);
       document.getElementById('sunTimes').textContent =
         `Rise: ${formatHm(rise)} • Set: ${formatHm(set)} (last light)`;
+    }
+    function buildDaylightIntervals(daily) {
+      if (!daily || !daily.sunrise || !daily.sunset) return [];
+      const intervals = [];
+      for (let i = 0; i < daily.sunrise.length; i++) {
+        const riseMs = new Date(daily.sunrise[i]).getTime();
+        const lastLightMs = new Date(daily.sunset[i]).getTime() + 38 * 60000;
+        intervals.push({ start: riseMs, end: lastLightMs });
+      }
+      return intervals;
+    }
+    function isDuringDaylight(dtMs, intervals) {
+      if (!intervals.length) {
+        const hr = new Date(dtMs).getHours();
+        return hr >= 7 && hr <= 17;
+      }
+      // Allow a slot if its 1-hour block overlaps sunrise to last light
+      const slotEndMs = dtMs + 3600000;
+      return intervals.some(iv => slotEndMs > iv.start && dtMs < iv.end);
     }
     function getTideInfo(hourly) {
       if (!hourly || !hourly.time || !hourly.sea_level_height_msl) return null;
@@ -286,10 +328,10 @@
         const midFace = calcMidFaceFeet(h, p, d, spotKey);
         const face = estimateFaceRange(h, p, d, spotKey);
         const rel = getWindRelation(wDir, spotKey);
-        const isIdeal = midFace >= 1.0 && midFace <= 3.2;
+        const sizeFit = getSizePreference(midFace, p, wSpd, wDir, spotKey);
 
         rows += `<div class="fc-row">
-          <span class="${isIdeal ? 'fc-ideal' : ''}"><strong>${timeStr}</strong> &bull; ${face}</span>
+          <span class="${sizeFit.ok ? 'fc-ideal' : ''}"><strong>${timeStr}</strong> &bull; ${face}</span>
           <span class="fc-muted">${p ? p.toFixed(0) : '--'}s ${degToCompass(d)} &bull; ${wSpd.toFixed(0)}mph ${degToCompass(wDir)} (${rel})</span>
         </div>`;
       }
@@ -314,7 +356,7 @@
         `Swell: ${metersToFeetNum(waveH).toFixed(1)} ft @ ${period ? period.toFixed(0) : '--'}s ${degToCompass(dir)} • Wind: ${wSpd.toFixed(0)}–${wGust.toFixed(0)} mph ${degToCompass(wDir)}`;
       document.getElementById(prefix + 'WindType').textContent = getWindRelation(wDir, spotKey);
 
-      const s = getSizePreference(midFace);
+      const s = getSizePreference(midFace, period, wSpd, wDir, spotKey);
       const sEl = document.getElementById(prefix + 'SizeFit');
       sEl.textContent = s.label;
       sEl.className = 'badge ' + s.cls;
@@ -329,7 +371,95 @@
       tEl.textContent = t.label;
       tEl.className = 'badge ' + t.cls;
 
+      const cardEl = document.getElementById(prefix + 'Card');
+      if (s.ok && t.ok && q.ok) {
+        cardEl.classList.add('go-time');
+      } else {
+        cardEl.classList.remove('go-time');
+      }
+
       renderSpotForecast(prefix, spotKey, marineSpot?.hourly, windSpot?.hourly);
+    }
+    function renderSessionPlanner(llangM, caswellM, tideM, llangW, caswellW, daily) {
+      const container = document.getElementById('sessionPlanner');
+      const tideH = tideM?.hourly?.sea_level_height_msl;
+      const times = llangM?.hourly?.time;
+      if (!times || !tideH) {
+        container.innerHTML = '<div class="sub">Forecast data unavailable.</div>';
+        return;
+      }
+
+      const daylightIntervals = buildDaylightIntervals(daily);
+      const spots = [
+        { key: 'llang', name: 'Llangennith', m: llangM.hourly, w: llangW.hourly },
+        { key: 'caswell', name: 'Caswell Bay', m: caswellM.hourly, w: caswellW.hourly }
+      ];
+
+      const nowMs = Date.now();
+      const windows = [];
+
+      spots.forEach(sp => {
+        let activeWin = null;
+        for (let i = 0; i < times.length; i++) {
+          const dt = new Date(times[i]);
+          const dtMs = dt.getTime();
+          if (dtMs + 3600000 < nowMs) continue;
+
+          if (!isDuringDaylight(dtMs, daylightIntervals)) {
+            if (activeWin) { windows.push(activeWin); activeWin = null; }
+            continue;
+          }
+
+          const h = sp.m.wave_height[i];
+          const wh = sp.m.wind_wave_height?.[i] ?? 0;
+          const p = sp.m.swell_wave_period[i] ?? sp.m.wave_period[i];
+          const d = sp.m.swell_wave_direction[i] ?? sp.m.wave_direction[i];
+          const wSpd = sp.w.wind_speed_10m[i] ?? 0;
+          const wDir = sp.w.wind_direction_10m[i] ?? 0;
+          const cd = toChartDatum(tideH[i]);
+
+          const midFace = calcMidFaceFeet(h, p, d, sp.key);
+          const s = getSizePreference(midFace, p, wSpd, wDir, sp.key);
+          const t = getTideSuitability(cd, sp.key);
+          const q = classifyWaveQuality(sp.key, h, wh, p, wSpd, wDir, d);
+
+          if (s.ok && t.ok && q.ok) {
+            if (!activeWin) {
+              activeWin = {
+                spotName: sp.name,
+                start: dt,
+                end: new Date(dtMs + 3600000),
+                face: estimateFaceRange(h, p, d, sp.key),
+                period: p ? p.toFixed(0) : '--',
+                wind: `${wSpd.toFixed(0)}mph ${degToCompass(wDir)}`,
+                quality: q.label
+              };
+            } else {
+              activeWin.end = new Date(dtMs + 3600000);
+            }
+          } else if (activeWin) {
+            windows.push(activeWin);
+            activeWin = null;
+          }
+        }
+        if (activeWin) windows.push(activeWin);
+      });
+
+      windows.sort((a, b) => a.start - b.start);
+      if (!windows.length) {
+        container.innerHTML = '<div class="sub">No ideal &le;3.8 ft daylight tide windows found in the next 72 hours.</div>';
+        return;
+      }
+
+      container.innerHTML = windows.slice(0, 6).map(w => `
+        <div class="win-item">
+          <div class="win-head">
+            <span>${w.spotName} &bull; ${formatDayTime(w.start)}–${formatHm(w.end)}</span>
+            <span style="color:var(--clean);">${w.face}</span>
+          </div>
+          <div class="win-meta">${w.quality} &bull; ${w.period}s swell &bull; Wind ${w.wind}</div>
+        </div>
+      `).join('');
     }
     function fetchWithTimeout(url, ms) {
       const controller = new AbortController();
@@ -343,8 +473,8 @@
     }
     async function refreshAll() {
       try {
-        const wUrl = 'https://api.open-meteo.com/v1/forecast?latitude=51.62,51.59,51.57&longitude=-3.94,-4.29,-4.03&current=temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,wind_direction_10m&hourly=wind_speed_10m,wind_direction_10m&daily=sunrise,sunset&wind_speed_unit=mph&models=ukmo_seamless&forecast_days=2&timezone=Europe%2FLondon';
-        const mUrl = 'https://marine-api.open-meteo.com/v1/marine?latitude=51.60,51.56,51.60&longitude=-4.36,-4.03,-3.94&current=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,wind_wave_height&hourly=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,sea_level_height_msl&forecast_days=2&timezone=Europe%2FLondon';
+        const wUrl = 'https://api.open-meteo.com/v1/forecast?latitude=51.62,51.59,51.57&longitude=-3.94,-4.29,-4.03&current=temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,wind_direction_10m&hourly=wind_speed_10m,wind_direction_10m&daily=sunrise,sunset&wind_speed_unit=mph&models=ukmo_seamless&forecast_days=3&timezone=Europe%2FLondon';
+        const mUrl = 'https://marine-api.open-meteo.com/v1/marine?latitude=51.60,51.56,51.60&longitude=-4.36,-4.03,-3.94&current=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,wind_wave_height&hourly=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,wind_wave_height,sea_level_height_msl&forecast_days=3&timezone=Europe%2FLondon';
 
         const [wRes, mRes] = await Promise.all([
           fetchWithTimeout(wUrl, 6000),
@@ -369,6 +499,7 @@
         const currentTideCd = getTideInfo(mSpots[2]?.hourly);
         renderSpot('llang', 'llang', mSpots[0], wSpots[1] || wSpots[0], currentTideCd);
         renderSpot('caswell', 'caswell', mSpots[1], wSpots[2] || wSpots[0], currentTideCd);
+        renderSessionPlanner(mSpots[0], mSpots[1], mSpots[2], wSpots[1] || wSpots[0], wSpots[2] || wSpots[0], wSpots[0]?.daily);
 
         lastSuccess = new Date();
         setStatus('Updated ' + lastSuccess.toLocaleTimeString(), false);
