@@ -220,7 +220,6 @@
       for (let i = 1; i < heights.length - 1; i++) {
         const prev = heights[i - 1], cur = heights[i], nxt = heights[i + 1];
         if (cur >= prev && cur > nxt) {
-          // Parabolic sub-hour peak interpolation for tighter turn timing
           const denom = (prev - 2 * cur + nxt);
           const deltaHr = denom !== 0 ? 0.5 * (prev - nxt) / denom : 0;
           const exactMs = new Date(times[i]).getTime() + deltaHr * 3600000;
@@ -240,7 +239,6 @@
     function getTideSuitability(cdMeters, spot, targetMs, turns) {
       if (cdMeters == null || isNaN(cdMeters)) return { label: '--', cls: '', ok: false };
       if (spot === 'llang') {
-        // Cannot surf ±30 mins either side of High Tide at Llangennith
         if (turns && isWithinTurnBuffer(targetMs, turns.highs)) {
           return { label: 'Dead High (±30m)', cls: 'choppy', ok: false };
         }
@@ -248,7 +246,6 @@
         if (cdMeters > 8.8) return { label: 'Extreme High', cls: 'fair', ok: false };
         return { label: 'Low Tide', cls: 'fair', ok: false };
       } else {
-        // Cannot surf ±30 mins either side of Low Tide at Caswell
         if (turns && isWithinTurnBuffer(targetMs, turns.lows)) {
           return { label: 'Dead Low (±30m)', cls: 'choppy', ok: false };
         }
@@ -300,13 +297,12 @@
       }
       return intervals;
     }
-    function isDuringDaylight(dtMs, intervals) {
+    function isDuringDaylight(midMs, intervals) {
       if (!intervals.length) {
-        const hr = new Date(dtMs).getHours();
+        const hr = new Date(midMs).getHours();
         return hr >= 7 && hr <= 17;
       }
-      const slotEndMs = dtMs + 3600000;
-      return intervals.some(iv => slotEndMs > iv.start && dtMs < iv.end);
+      return intervals.some(iv => midMs >= iv.start && midMs <= iv.end);
     }
     function getTideInfo(hourly, turns) {
       if (!hourly || !hourly.time || !hourly.sea_level_height_msl) return null;
@@ -429,31 +425,40 @@
         { key: 'caswell', name: 'Caswell Bay', m: caswellM.hourly, w: caswellW.hourly }
       ];
 
+      const STEP_MS = 15 * 60000; // 15-minute resolution so turn cutoffs trim cleanly to ±30m
+      const baseMs = new Date(times[0]).getTime();
+      const totalSteps = (times.length - 1) * 4;
       const nowMs = Date.now();
       const windows = [];
 
       spots.forEach(sp => {
         let activeWin = null;
-        for (let i = 0; i < times.length; i++) {
-          const dt = new Date(times[i]);
-          const dtMs = dt.getTime();
-          if (dtMs + 3600000 < nowMs) continue;
+        for (let step = 0; step < totalSteps; step++) {
+          const slotStartMs = baseMs + step * STEP_MS;
+          const slotEndMs = slotStartMs + STEP_MS;
+          const slotMidMs = slotStartMs + STEP_MS / 2;
+          if (slotEndMs <= nowMs) continue;
 
-          if (!isDuringDaylight(dtMs, daylightIntervals)) {
+          if (!isDuringDaylight(slotMidMs, daylightIntervals)) {
             if (activeWin) { windows.push(activeWin); activeWin = null; }
             continue;
           }
 
-          const h = sp.m.wave_height[i];
-          const wh = sp.m.wind_wave_height?.[i] ?? 0;
-          const p = sp.m.swell_wave_period[i] ?? sp.m.wave_period[i];
-          const d = sp.m.swell_wave_direction[i] ?? sp.m.wave_direction[i];
-          const wSpd = sp.w.wind_speed_10m[i] ?? 0;
-          const wDir = sp.w.wind_direction_10m[i] ?? 0;
-          const cd = toChartDatum(tideH[i]);
+          const hrIdx = Math.floor(step / 4);
+          const nextIdx = Math.min(hrIdx + 1, times.length - 1);
+          const frac = (step % 4) / 4;
 
-          // Check midpoint of the hourly slot against the ±30m turn exclusion
-          const slotMidMs = dtMs + 1800000;
+          // Linearly interpolate tide height across the hour for exact Chart Datum checks
+          const msl = tideH[hrIdx] + (tideH[nextIdx] - tideH[hrIdx]) * frac;
+          const cd = toChartDatum(msl);
+
+          const h = sp.m.wave_height[hrIdx];
+          const wh = sp.m.wind_wave_height?.[hrIdx] ?? 0;
+          const p = sp.m.swell_wave_period[hrIdx] ?? sp.m.wave_period[hrIdx];
+          const d = sp.m.swell_wave_direction[hrIdx] ?? sp.m.wave_direction[hrIdx];
+          const wSpd = sp.w.wind_speed_10m[hrIdx] ?? 0;
+          const wDir = sp.w.wind_direction_10m[hrIdx] ?? 0;
+
           const midFace = calcMidFaceFeet(h, p, d, sp.key);
           const s = getSizePreference(midFace, p, wSpd, wDir, sp.key);
           const t = getTideSuitability(cd, sp.key, slotMidMs, turns);
@@ -463,22 +468,22 @@
             if (!activeWin) {
               activeWin = {
                 spotName: sp.name,
-                start: dt,
-                end: new Date(dtMs + 3600000),
+                start: new Date(slotStartMs),
+                end: new Date(slotEndMs),
                 face: estimateFaceRange(h, p, d, sp.key),
                 period: p ? p.toFixed(0) : '--',
                 wind: `${wSpd.toFixed(0)}mph ${degToCompass(wDir)}`,
                 quality: q.label
               };
             } else {
-              activeWin.end = new Date(dtMs + 3600000);
+              activeWin.end = new Date(slotEndMs);
             }
           } else if (activeWin) {
-            windows.push(activeWin);
+            if (activeWin.end - activeWin.start >= 30 * 60000) windows.push(activeWin);
             activeWin = null;
           }
         }
-        if (activeWin) windows.push(activeWin);
+        if (activeWin && activeWin.end - activeWin.start >= 30 * 60000) windows.push(activeWin);
       });
 
       windows.sort((a, b) => a.start - b.start);
