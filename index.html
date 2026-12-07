@@ -23,7 +23,8 @@
     .card.go-time:hover { border-color: var(--clean); }
     .card.full-width { grid-column: 1 / -1; }
     .label { color: var(--muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: .04em; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-    .val { font-size: 1.5rem; font-weight: 700; margin: 4px 0; color: var(--accent); line-height: 1.15; }
+    .val { font-size: 1.45rem; font-weight: 700; margin: 4px 0; color: var(--accent); line-height: 1.15; }
+    .val-unit { font-size: 0.85rem; font-weight: 600; color: var(--muted); }
     .sub { color: var(--muted); font-size: 0.8rem; line-height: 1.35; }
     .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 0.68rem; font-weight: 600; background: rgba(56,189,248,.15); color: var(--accent); text-transform: none; letter-spacing: 0; }
     .clean { background: rgba(52,211,153,.18); color: var(--clean); }
@@ -73,8 +74,8 @@
       </div>
 
       <div class="card">
-        <div class="label">Daylight (Swansea / Gower)</div>
-        <div class="val" id="lastLight">--:--</div>
+        <div class="label">Daylight &amp; Last Light</div>
+        <div class="val" id="lastLight">--:-- <span class="val-unit">last light</span></div>
         <div class="sub" id="sunTimes">Sunrise: --:-- &bull; Sunset: --:--</div>
       </div>
 
@@ -109,7 +110,7 @@
       <div class="card full-width">
         <div class="label">
           <span>3-Day Daylight Session Planner</span>
-          <span class="badge clean">&le;3.8 ft Clean &bull; Preferred Tides &bull; Sunrise–Last Light</span>
+          <span class="badge clean">&le;3.8 ft Clean &bull; Preferred Tides (&gt;30m from Turn) &bull; Sunrise–Last Light</span>
         </div>
         <div class="planner-list" id="sessionPlanner">
           <div class="sub">Scanning next 72 hours...</div>
@@ -121,6 +122,7 @@
   <script>
     const DIRS = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
     const SWANSEA_MSL_TO_CD = 5.05;
+    const TURN_BUFFER_MS = 30 * 60000; // 30 minutes either side of slack turn
     let lastSuccess = null;
     let pollTimer = null;
 
@@ -208,16 +210,51 @@
         return 'Cross';
       }
     }
-    function getTideSuitability(cdMeters, spot) {
+    function extractTideTurns(hourly) {
+      const highs = [];
+      const lows = [];
+      if (!hourly || !hourly.time || !hourly.sea_level_height_msl) return { highs, lows };
+      const times = hourly.time;
+      const heights = hourly.sea_level_height_msl;
+
+      for (let i = 1; i < heights.length - 1; i++) {
+        const prev = heights[i - 1], cur = heights[i], nxt = heights[i + 1];
+        if (cur >= prev && cur > nxt) {
+          // Parabolic sub-hour peak interpolation for tighter turn timing
+          const denom = (prev - 2 * cur + nxt);
+          const deltaHr = denom !== 0 ? 0.5 * (prev - nxt) / denom : 0;
+          const exactMs = new Date(times[i]).getTime() + deltaHr * 3600000;
+          highs.push({ timeMs: exactMs, cd: toChartDatum(cur) });
+        } else if (cur <= prev && cur < nxt) {
+          const denom = (prev - 2 * cur + nxt);
+          const deltaHr = denom !== 0 ? 0.5 * (prev - nxt) / denom : 0;
+          const exactMs = new Date(times[i]).getTime() + deltaHr * 3600000;
+          lows.push({ timeMs: exactMs, cd: toChartDatum(cur) });
+        }
+      }
+      return { highs, lows };
+    }
+    function isWithinTurnBuffer(targetMs, turnList) {
+      return turnList.some(t => Math.abs(targetMs - t.timeMs) <= TURN_BUFFER_MS);
+    }
+    function getTideSuitability(cdMeters, spot, targetMs, turns) {
       if (cdMeters == null || isNaN(cdMeters)) return { label: '--', cls: '', ok: false };
       if (spot === 'llang') {
+        // Cannot surf ±30 mins either side of High Tide at Llangennith
+        if (turns && isWithinTurnBuffer(targetMs, turns.highs)) {
+          return { label: 'Dead High (±30m)', cls: 'choppy', ok: false };
+        }
         if (cdMeters >= 4.5 && cdMeters <= 8.8) return { label: 'Prime Mid–High', cls: 'clean', ok: true };
         if (cdMeters > 8.8) return { label: 'Extreme High', cls: 'fair', ok: false };
         return { label: 'Low Tide', cls: 'fair', ok: false };
       } else {
+        // Cannot surf ±30 mins either side of Low Tide at Caswell
+        if (turns && isWithinTurnBuffer(targetMs, turns.lows)) {
+          return { label: 'Dead Low (±30m)', cls: 'choppy', ok: false };
+        }
         if (cdMeters >= 1.2 && cdMeters <= 5.5) return { label: 'Prime Low–Mid', cls: 'clean', ok: true };
         if (cdMeters > 5.5) return { label: 'Too High', cls: 'choppy', ok: false };
-        return { label: 'Dead Low', cls: 'fair', ok: false };
+        return { label: 'Very Low', cls: 'fair', ok: false };
       }
     }
     function classifyWaveQuality(spot, waveH, windWaveH, period, windMph, windDeg, swellDeg) {
@@ -248,9 +285,10 @@
       const rise = new Date(daily.sunrise[0]);
       const set = new Date(daily.sunset[0]);
       const lastLight = new Date(set.getTime() + 38 * 60000);
-      document.getElementById('lastLight').textContent = formatHm(lastLight);
+      document.getElementById('lastLight').innerHTML =
+        `${formatHm(lastLight)} <span class="val-unit">last light</span>`;
       document.getElementById('sunTimes').textContent =
-        `Rise: ${formatHm(rise)} • Set: ${formatHm(set)} (last light)`;
+        `Sunrise: ${formatHm(rise)} • Sunset: ${formatHm(set)}`;
     }
     function buildDaylightIntervals(daily) {
       if (!daily || !daily.sunrise || !daily.sunset) return [];
@@ -267,11 +305,10 @@
         const hr = new Date(dtMs).getHours();
         return hr >= 7 && hr <= 17;
       }
-      // Allow a slot if its 1-hour block overlaps sunrise to last light
       const slotEndMs = dtMs + 3600000;
       return intervals.some(iv => slotEndMs > iv.start && dtMs < iv.end);
     }
-    function getTideInfo(hourly) {
+    function getTideInfo(hourly, turns) {
       if (!hourly || !hourly.time || !hourly.sea_level_height_msl) return null;
       const times = hourly.time;
       const heights = hourly.sea_level_height_msl;
@@ -287,21 +324,18 @@
       document.getElementById('tideState').textContent =
         `${isRising ? 'Rising' : 'Falling'} (${currentCd.toFixed(1)}m)`;
 
-      let turnLabel = 'Next turn: --:--';
-      for (let i = nowIdx + 1; i < heights.length - 1; i++) {
-        const prev = heights[i - 1], cur = heights[i], nxt = heights[i + 1];
-        if (cur >= prev && cur >= nxt) {
-          const cd = toChartDatum(cur);
-          turnLabel = `High: ${formatHm(new Date(times[i]))} (${cd.toFixed(1)}m / ${metersToFeetNum(cd).toFixed(1)}ft)`;
-          break;
-        }
-        if (cur <= prev && cur <= nxt) {
-          const cd = toChartDatum(cur);
-          turnLabel = `Low: ${formatHm(new Date(times[i]))} (${cd.toFixed(1)}m / ${metersToFeetNum(cd).toFixed(1)}ft)`;
-          break;
-        }
+      const allTurns = [
+        ...turns.highs.map(h => ({ type: 'High', ...h })),
+        ...turns.lows.map(l => ({ type: 'Low', ...l }))
+      ].sort((a, b) => a.timeMs - b.timeMs);
+
+      const nextTurn = allTurns.find(t => t.timeMs > nowMs);
+      if (nextTurn) {
+        document.getElementById('tideNext').textContent =
+          `${nextTurn.type}: ${formatHm(new Date(nextTurn.timeMs))} (${nextTurn.cd.toFixed(1)}m / ${metersToFeetNum(nextTurn.cd).toFixed(1)}ft)`;
+      } else {
+        document.getElementById('tideNext').textContent = 'Next turn: --:--';
       }
-      document.getElementById('tideNext').textContent = turnLabel;
       return currentCd;
     }
     function renderSpotForecast(prefix, spotKey, marineHourly, windHourly) {
@@ -337,7 +371,7 @@
       }
       container.innerHTML = rows || '<div class="fc-row fc-muted">No upcoming intervals</div>';
     }
-    function renderSpot(prefix, spotKey, marineSpot, windSpot, currentTideCd) {
+    function renderSpot(prefix, spotKey, marineSpot, windSpot, currentTideCd, turns) {
       const marineCur = marineSpot?.current;
       const windCur = windSpot?.current;
       if (!marineCur || marineCur.wave_height == null) return;
@@ -366,7 +400,7 @@
       qEl.textContent = q.label;
       qEl.className = 'badge ' + q.cls;
 
-      const t = getTideSuitability(currentTideCd, spotKey);
+      const t = getTideSuitability(currentTideCd, spotKey, Date.now(), turns);
       const tEl = document.getElementById(prefix + 'TideSuit');
       tEl.textContent = t.label;
       tEl.className = 'badge ' + t.cls;
@@ -380,7 +414,7 @@
 
       renderSpotForecast(prefix, spotKey, marineSpot?.hourly, windSpot?.hourly);
     }
-    function renderSessionPlanner(llangM, caswellM, tideM, llangW, caswellW, daily) {
+    function renderSessionPlanner(llangM, caswellM, tideM, llangW, caswellW, daily, turns) {
       const container = document.getElementById('sessionPlanner');
       const tideH = tideM?.hourly?.sea_level_height_msl;
       const times = llangM?.hourly?.time;
@@ -418,9 +452,11 @@
           const wDir = sp.w.wind_direction_10m[i] ?? 0;
           const cd = toChartDatum(tideH[i]);
 
+          // Check midpoint of the hourly slot against the ±30m turn exclusion
+          const slotMidMs = dtMs + 1800000;
           const midFace = calcMidFaceFeet(h, p, d, sp.key);
           const s = getSizePreference(midFace, p, wSpd, wDir, sp.key);
-          const t = getTideSuitability(cd, sp.key);
+          const t = getTideSuitability(cd, sp.key, slotMidMs, turns);
           const q = classifyWaveQuality(sp.key, h, wh, p, wSpd, wDir, d);
 
           if (s.ok && t.ok && q.ok) {
@@ -496,10 +532,11 @@
         }
         updateDaylightCard(wSpots[0]?.daily);
 
-        const currentTideCd = getTideInfo(mSpots[2]?.hourly);
-        renderSpot('llang', 'llang', mSpots[0], wSpots[1] || wSpots[0], currentTideCd);
-        renderSpot('caswell', 'caswell', mSpots[1], wSpots[2] || wSpots[0], currentTideCd);
-        renderSessionPlanner(mSpots[0], mSpots[1], mSpots[2], wSpots[1] || wSpots[0], wSpots[2] || wSpots[0], wSpots[0]?.daily);
+        const turns = extractTideTurns(mSpots[2]?.hourly);
+        const currentTideCd = getTideInfo(mSpots[2]?.hourly, turns);
+        renderSpot('llang', 'llang', mSpots[0], wSpots[1] || wSpots[0], currentTideCd, turns);
+        renderSpot('caswell', 'caswell', mSpots[1], wSpots[2] || wSpots[0], currentTideCd, turns);
+        renderSessionPlanner(mSpots[0], mSpots[1], mSpots[2], wSpots[1] || wSpots[0], wSpots[2] || wSpots[0], wSpots[0]?.daily, turns);
 
         lastSuccess = new Date();
         setStatus('Updated ' + lastSuccess.toLocaleTimeString(), false);
