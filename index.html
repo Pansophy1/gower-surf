@@ -74,7 +74,10 @@
       </div>
 
       <div class="card">
-        <div class="label">Daylight &amp; Last Light</div>
+        <div class="label">
+          <span>Daylight &amp; Last Light</span>
+          <span class="badge" id="lightRemaining">--</span>
+        </div>
         <div class="val" id="lastLight">--:-- <span class="val-unit">last light</span></div>
         <div class="sub" id="sunTimes">Sunrise: --:-- &bull; Sunset: --:--</div>
       </div>
@@ -121,6 +124,7 @@
 
   <script>
     const DIRS = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
+    const SWANSEA_LAT = 51.62;
     const SWANSEA_MSL_TO_CD = 5.05;
     const TURN_BUFFER_MS = 30 * 60000;
     let pollTimer = null;
@@ -145,6 +149,22 @@
       const hint = document.getElementById(prefix + 'Hint');
       const isOpen = el.classList.toggle('open');
       hint.textContent = isOpen ? 'Tap to hide forecast' : 'Tap for 12-hour forecast';
+    }
+    // Computes actual Civil Twilight (sun 6 degrees below horizon) for Swansea's latitude & date
+    function calcCivilTwilight(dateObj) {
+      const rad = Math.PI / 180;
+      const startOfYear = new Date(dateObj.getFullYear(), 0, 0);
+      const dayOfYear = Math.floor((dateObj - startOfYear) / 86400000);
+      const decl = 23.44 * Math.sin(rad * (360 / 365) * (dayOfYear - 81));
+      const latRad = SWANSEA_LAT * rad;
+      const decRad = decl * rad;
+
+      const cosSun = (Math.sin(-0.833 * rad) - Math.sin(latRad) * Math.sin(decRad)) / (Math.cos(latRad) * Math.cos(decRad));
+      const cosCiv = (Math.sin(-6.0 * rad) - Math.sin(latRad) * Math.sin(decRad)) / (Math.cos(latRad) * Math.cos(decRad));
+
+      const haSun = Math.acos(Math.max(-1, Math.min(1, cosSun))) / rad;
+      const haCiv = Math.acos(Math.max(-1, Math.min(1, cosCiv))) / rad;
+      return ((haCiv - haSun) / 15) * 3600000; // exact twilight duration in ms
     }
     function getSpotExposure(swellDeg, periodSec, spot) {
       if (spot === 'llang') return 1.08;
@@ -276,23 +296,52 @@
       const day = dateObj.toLocaleDateString([], { weekday: 'short' });
       return `${day} ${formatHm(dateObj)}`;
     }
+    function formatDuration(ms) {
+      const totalMins = Math.max(0, Math.round(ms / 60000));
+      const h = Math.floor(totalMins / 60);
+      const m = totalMins % 60;
+      return h > 0 ? `${h}h ${m}m` : `${m}m`;
+    }
     function updateDaylightCard(daily) {
       if (!daily || !daily.sunrise || !daily.sunset) return;
-      const rise = new Date(daily.sunrise[0]);
-      const set = new Date(daily.sunset[0]);
-      const lastLight = new Date(set.getTime() + 38 * 60000);
+      const nowMs = Date.now();
+      const setToday = new Date(daily.sunset[0]);
+      const lastLightToday = new Date(setToday.getTime() + calcCivilTwilight(setToday));
+
+      // Automatically roll over to tomorrow's daylight window once tonight's last light passes
+      const useTomorrow = nowMs > lastLightToday.getTime() && daily.sunrise.length > 1;
+      const idx = useTomorrow ? 1 : 0;
+      const rise = new Date(daily.sunrise[idx]);
+      const set = new Date(daily.sunset[idx]);
+      const twilightMs = calcCivilTwilight(set);
+      const firstLight = new Date(rise.getTime() - twilightMs);
+      const lastLight = new Date(set.getTime() + twilightMs);
+
       document.getElementById('lastLight').innerHTML =
-        `${formatHm(lastLight)} <span class="val-unit">last light</span>`;
+        `${formatHm(lastLight)} <span class="val-unit">${useTomorrow ? 'tomorrow' : 'last light'}</span>`;
       document.getElementById('sunTimes').textContent =
-        `Sunrise: ${formatHm(rise)} • Sunset: ${formatHm(set)}`;
+        `First light: ${formatHm(firstLight)} • Sunrise: ${formatHm(rise)} • Sunset: ${formatHm(set)}`;
+
+      const badge = document.getElementById('lightRemaining');
+      if (nowMs < firstLight.getTime()) {
+        badge.textContent = `First light in ${formatDuration(firstLight.getTime() - nowMs)}`;
+        badge.className = 'badge fair';
+      } else if (nowMs <= lastLight.getTime()) {
+        badge.textContent = `${formatDuration(lastLight.getTime() - nowMs)} left`;
+        badge.className = 'badge clean';
+      } else {
+        badge.textContent = 'Dark';
+        badge.className = 'badge choppy';
+      }
     }
     function buildDaylightIntervals(daily) {
       if (!daily || !daily.sunrise || !daily.sunset) return [];
       const intervals = [];
       for (let i = 0; i < daily.sunrise.length; i++) {
-        const riseMs = new Date(daily.sunrise[i]).getTime();
-        const lastLightMs = new Date(daily.sunset[i]).getTime() + 38 * 60000;
-        intervals.push({ start: riseMs, end: lastLightMs });
+        const rise = new Date(daily.sunrise[i]);
+        const set = new Date(daily.sunset[i]);
+        const twilightMs = calcCivilTwilight(set);
+        intervals.push({ start: rise.getTime(), end: set.getTime() + twilightMs });
       }
       return intervals;
     }
@@ -516,9 +565,7 @@
     async function refreshAll() {
       setStatus('Updating...', false);
       try {
-        // 0: Swansea (51.62, -3.94), 1: Llangennith (51.60, -4.36), 2: Caswell Bay (51.56, -4.03)
         const wUrl = 'https://api.open-meteo.com/v1/forecast?latitude=51.62,51.60,51.56&longitude=-3.94,-4.36,-4.03&current=temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,wind_direction_10m&hourly=wind_speed_10m,wind_direction_10m&daily=sunrise,sunset&wind_speed_unit=mph&forecast_days=4&timezone=Europe%2FLondon';
-        // 0: Llangennith (51.60, -4.36), 1: Caswell Bay (51.56, -4.03), 2: Swansea Tide (51.60, -3.94)
         const mUrl = 'https://marine-api.open-meteo.com/v1/marine?latitude=51.60,51.56,51.60&longitude=-4.36,-4.03,-3.94&current=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,wind_wave_height&hourly=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,wind_wave_height,sea_level_height_msl&forecast_days=4&timezone=Europe%2FLondon';
 
         const [wRes, mRes] = await Promise.all([fetch(wUrl), fetch(mUrl)]);
