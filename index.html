@@ -122,8 +122,7 @@
   <script>
     const DIRS = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
     const SWANSEA_MSL_TO_CD = 5.05;
-    const TURN_BUFFER_MS = 30 * 60000; // 30 minutes either side of slack turn
-    let lastSuccess = null;
+    const TURN_BUFFER_MS = 30 * 60000;
     let pollTimer = null;
 
     function setStatus(text, isWarn) {
@@ -458,4 +457,106 @@
           const hrIdx = Math.floor(step / 4);
           const cdMid = interpolateTideCd(tideH, times, slotMidMs, baseMs);
 
-          const h = sp
+          const h = sp.m.wave_height[hrIdx];
+          const ww = sp.m.wind_wave_height ? sp.m.wind_wave_height[hrIdx] : 0;
+          const p = sp.m.swell_wave_period[hrIdx] ?? sp.m.wave_period[hrIdx];
+          const d = sp.m.swell_wave_direction[hrIdx] ?? sp.m.wave_direction[hrIdx];
+          const wSpd = sp.w.wind_speed_10m[hrIdx] ?? 0;
+          const wDir = sp.w.wind_direction_10m[hrIdx] ?? 0;
+
+          const midFace = calcMidFaceFeet(h, p, d, sp.key);
+          const s = getSizePreference(midFace, p, wSpd, wDir, sp.key);
+          const q = classifyWaveQuality(sp.key, h, ww, p, wSpd, wDir, d);
+          const t = getTideSuitability(cdMid, sp.key, slotMidMs, turns);
+
+          if (s.ok && q.ok && t.ok) {
+            if (!activeWin) {
+              activeWin = {
+                spot: sp.name,
+                start: slotStartMs,
+                end: slotEndMs,
+                face: estimateFaceRange(h, p, d, sp.key),
+                period: p,
+                swellDir: d,
+                windSpd: wSpd,
+                windDir: wDir,
+                rel: getWindRelation(wDir, sp.key),
+                quality: q.label
+              };
+            } else {
+              activeWin.end = slotEndMs;
+            }
+          } else if (activeWin) {
+            if (activeWin.end - activeWin.start >= 30 * 60000) windows.push(activeWin);
+            activeWin = null;
+          }
+        }
+        if (activeWin && activeWin.end - activeWin.start >= 30 * 60000) {
+          windows.push(activeWin);
+        }
+      });
+
+      windows.sort((a, b) => a.start - b.start);
+
+      if (!windows.length) {
+        container.innerHTML = '<div class="sub">No ideal daylight windows found in the next 72 hours matching your size, tide, and wind preferences.</div>';
+        return;
+      }
+
+      container.innerHTML = windows.slice(0, 8).map(w => `
+        <div class="win-item">
+          <div class="win-head">
+            <span>${w.spot}</span>
+            <span>${formatDayTime(new Date(w.start))} – ${formatHm(new Date(w.end))}</span>
+          </div>
+          <div class="win-meta">${w.face} (${w.quality}) &bull; ${w.period ? w.period.toFixed(0) : '--'}s ${degToCompass(w.swellDir)} &bull; Wind ${w.windSpd.toFixed(0)}mph ${degToCompass(w.windDir)} (${w.rel})</div>
+        </div>
+      `).join('');
+    }
+    async function refreshAll() {
+      setStatus('Updating...', false);
+      try {
+        // 0: Swansea (51.62, -3.94), 1: Llangennith (51.60, -4.36), 2: Caswell Bay (51.56, -4.03)
+        const wUrl = 'https://api.open-meteo.com/v1/forecast?latitude=51.62,51.60,51.56&longitude=-3.94,-4.36,-4.03&current=temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,wind_direction_10m&hourly=wind_speed_10m,wind_direction_10m&daily=sunrise,sunset&wind_speed_unit=mph&forecast_days=4&timezone=Europe%2FLondon';
+        // 0: Llangennith (51.60, -4.36), 1: Caswell Bay (51.56, -4.03), 2: Swansea Tide (51.60, -3.94)
+        const mUrl = 'https://marine-api.open-meteo.com/v1/marine?latitude=51.60,51.56,51.60&longitude=-4.36,-4.03,-3.94&current=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,wind_wave_height&hourly=wave_height,wave_period,wave_direction,swell_wave_period,swell_wave_direction,wind_wave_height,sea_level_height_msl&forecast_days=4&timezone=Europe%2FLondon';
+
+        const [wRes, mRes] = await Promise.all([fetch(wUrl), fetch(mUrl)]);
+        if (!wRes.ok || !mRes.ok) throw new Error('API HTTP error');
+
+        const wJson = await wRes.json();
+        const mJson = await mRes.json();
+        const wSpots = Array.isArray(wJson) ? wJson : [wJson];
+        const mSpots = Array.isArray(mJson) ? mJson : [mJson];
+
+        const swanseaCur = wSpots[0]?.current;
+        if (swanseaCur) {
+          document.getElementById('outTemp').innerHTML = `${swanseaCur.temperature_2m.toFixed(1)} &deg;C`;
+          document.getElementById('outSub').innerHTML = `Feels like: ${swanseaCur.apparent_temperature.toFixed(1)} &deg;C`;
+          document.getElementById('windSpeed').textContent = `${swanseaCur.wind_speed_10m.toFixed(0)} mph`;
+          document.getElementById('windDir').innerHTML =
+            `Dir: ${degToCompass(swanseaCur.wind_direction_10m)} (${Math.round(swanseaCur.wind_direction_10m)}&deg;) &bull; Gusts: ${swanseaCur.wind_gusts_10m.toFixed(0)} mph`;
+        }
+
+        updateDaylightCard(wSpots[0]?.daily);
+        const turns = extractTideTurns(mSpots[2]?.hourly);
+        const currentTideCd = getTideInfo(mSpots[2]?.hourly, turns);
+
+        renderSpot('llang', 'llang', mSpots[0], wSpots[1], currentTideCd, turns);
+        renderSpot('caswell', 'caswell', mSpots[1], wSpots[2], currentTideCd, turns);
+        renderSessionPlanner(mSpots[0], mSpots[1], mSpots[2], wSpots[1], wSpots[2], wSpots[0]?.daily, turns);
+
+        setStatus('Updated ' + formatHm(new Date()), false);
+      } catch (e) {
+        setStatus('Offline or API unavailable', true);
+      }
+    }
+    function forceRefresh() {
+      if (pollTimer) clearInterval(pollTimer);
+      refreshAll();
+      pollTimer = setInterval(refreshAll, 600000);
+    }
+    forceRefresh();
+  </script>
+</body>
+</html>
